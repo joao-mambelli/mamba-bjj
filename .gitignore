@@ -1,0 +1,13 @@
+# Secrets and local settings: never go to the repository.
+secrets/
+*.key
+serviceAccount*.json
+
+# Local tools
+node_modules/
+.claude/
+.vscode/
+*.log
+firebase-debug*.log
+firestore-debug*.log
+ui-debug*.log

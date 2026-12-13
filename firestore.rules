@@ -1,0 +1,130 @@
+rules_version = '2';
+
+// Mamba BJJ: who reads and writes what. See docs/data-model.md for the collections and the reasons.
+//
+// - Access is locked to an allowlist: a document access/{email} (created by the admin in the Firebase console or with
+//   tools/allow-email.mjs) lets that Google account in. No email ever goes into this public repository.
+// - people/{cpf} is the single registry of people (students and teachers): the CPF is the document ID, so it is
+//   unique by construction. Gyms share it: a student in two gyms is the same document.
+// - A teacher account (users/{uid}) claims exactly one CPF, and a CPF is claimed by at most one account.
+// - A gym's data is visible to its members only.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    // Signed in with a verified email that is on the allowlist.
+    function allowed() {
+      return signedIn()
+        && request.auth.token.email_verified == true
+        && exists(/databases/$(database)/documents/access/$(request.auth.token.email));
+    }
+
+    function validCpf(cpf) {
+      return cpf is string && cpf.matches('^[0-9]{11}$');
+    }
+
+    function member(gymId) {
+      return request.auth.uid in get(/databases/$(database)/documents/gyms/$(gymId)).data.memberUids;
+    }
+
+    function unchanged(field) {
+      return request.resource.data.get(field, null) == resource.data.get(field, null);
+    }
+
+    // ---------- Allowlist ----------
+    // The app reads its own entry to tell "not allowed" apart from other errors. Only the admin writes.
+    match /access/{email} {
+      allow get: if signedIn() && request.auth.token.email == email;
+      allow list, write: if false;
+    }
+
+    // ---------- Teacher accounts ----------
+    match /users/{uid} {
+      allow read: if allowed();
+      // Created once, by the account itself, together with the claim on people/{cpf} (same batch).
+      allow create: if allowed()
+        && request.auth.uid == uid
+        && validCpf(request.resource.data.cpf)
+        && getAfter(/databases/$(database)/documents/people/$(request.resource.data.cpf)).data.userUid == uid;
+      allow update: if allowed() && request.auth.uid == uid && unchanged('cpf');
+      allow delete: if false;
+    }
+
+    // ---------- People (students and teachers), keyed by CPF ----------
+    match /people/{cpf} {
+      // Lookup by the exact CPF only: nobody can list the registry.
+      allow get: if allowed();
+      allow list: if false;
+
+      allow create: if allowed()
+        && validCpf(cpf)
+        && request.resource.data.cpf == cpf
+        && request.resource.data.createdBy == request.auth.uid
+        // The current belt is free on creation (students arrive already graduated elsewhere); after that it only
+        // changes with a graduation record.
+        && request.resource.data.belt is string
+        && request.resource.data.stripes is int
+        && (request.resource.data.userUid == null
+          || (request.resource.data.userUid == request.auth.uid
+            && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.cpf == cpf));
+
+      allow update: if allowed()
+        && unchanged('cpf')
+        && unchanged('createdBy')
+        // The account link is set once, by the account that owns this CPF, together with users/{uid}.
+        && (unchanged('userUid')
+          || (resource.data.userUid == null
+            && request.resource.data.userUid == request.auth.uid
+            && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.cpf == cpf))
+        // The belt only changes together with a new graduation record (same batch).
+        && ((unchanged('belt') && unchanged('stripes'))
+          || (request.resource.data.lastGraduation != resource.data.get('lastGraduation', null)
+            && existsAfter(/databases/$(database)/documents/people/$(cpf)/graduations/$(request.resource.data.lastGraduation))
+            && !exists(/databases/$(database)/documents/people/$(cpf)/graduations/$(request.resource.data.lastGraduation))));
+      allow delete: if false;
+
+      // Graduation history: belongs to the person (it follows them from gym to gym). Never changes.
+      match /graduations/{id} {
+        allow read: if allowed();
+        allow create: if allowed()
+          && request.resource.data.teacherUid == request.auth.uid
+          && member(request.resource.data.gymId)
+          && exists(/databases/$(database)/documents/gyms/$(request.resource.data.gymId)/enrollments/$(cpf))
+          && getAfter(/databases/$(database)/documents/people/$(cpf)).data.lastGraduation == id;
+        allow update, delete: if false;
+      }
+    }
+
+    // ---------- Gyms ----------
+    match /gyms/{gymId} {
+      // A query must filter by memberUids array-contains the user's uid (rules check every document it returns).
+      allow read: if allowed() && request.auth.uid in resource.data.memberUids;
+      allow create: if allowed()
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.memberUids == [request.auth.uid]
+        && request.resource.data.members.keys().hasOnly([request.auth.uid])
+        && request.resource.data.members[request.auth.uid] == 'owner';
+      // Only an owner edits the gym (name, members), and the owner cannot remove themselves.
+      allow update: if allowed()
+        && resource.data.members[request.auth.uid] == 'owner'
+        && request.resource.data.members[request.auth.uid] == 'owner'
+        && request.resource.data.memberUids.hasAll(request.resource.data.members.keys())
+        && request.resource.data.members.keys().hasAll(request.resource.data.memberUids)
+        && unchanged('createdBy');
+      allow delete: if false;
+
+      // Students of the gym: per-gym data (since, active) plus a copy of name and belt for the lists.
+      match /enrollments/{cpf} {
+        allow read: if allowed() && member(gymId);
+        allow create: if allowed() && member(gymId)
+          && request.resource.data.cpf == cpf
+          && existsAfter(/databases/$(database)/documents/people/$(cpf));
+        allow update: if allowed() && member(gymId) && unchanged('cpf');
+        // Leaving the gym is active: false (nothing is deleted).
+        allow delete: if false;
+      }
+    }
+  }
+}

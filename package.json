@@ -1,0 +1,22 @@
+{
+  "name": "mamba-bjj",
+  "private": true,
+  "type": "module",
+  "description": "PWA for BJJ teachers: students, gyms, graduations and certificates. No build step: files are served as they are (Firebase, pdfmake and pdf.js are copied into js/vendor).",
+  "scripts": {
+    "test": "firebase emulators:exec --only firestore,auth --project demo-mamba-bjj \"node --import ./tests/register.mjs --test tests/*.test.mjs\"",
+    "test:pure": "node --import ./tests/register.mjs --test tests/rules.test.mjs tests/model.test.mjs",
+    "emulators": "firebase emulators:start --only firestore,auth --project demo-mamba-bjj",
+    "seed": "node tools/seed-emulator.mjs",
+    "serve": "http-server . -p 5500 -c-1",
+    "vendor": "esbuild tools/firebase-vendor.mjs --bundle --format=esm --minify --platform=browser --target=es2020 --legal-comments=eof --outfile=js/vendor/firebase.js"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
+    "esbuild": "^0.28.2",
+    "firebase": "^13.5.0",
+    "firebase-admin": "^14.6.0",
+    "firebase-tools": "^15.39.0",
+    "http-server": "^14.1.1"
+  }
+}
